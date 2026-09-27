@@ -1,6 +1,7 @@
 add_executable(ReaderDrawerModelTest
   ReaderDrawerModelTest.cpp
 )
+target_compile_definitions(ReaderDrawerModelTest PRIVATE CROSSINK_APP_CAP_TOUCH=1)
 
 target_include_directories(ReaderDrawerModelTest PRIVATE
   ${REPO_ROOT}/src

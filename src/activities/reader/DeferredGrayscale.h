@@ -3,6 +3,8 @@
 #include <Logging.h>
 #include <Memory.h>
 
+#include "ReaderUtils.h"
+
 namespace ReaderUtils {
 // Lazy PSRAM storage, reused for page turns and released with its reader.
 struct DeferredGrayscalePlanes {
@@ -41,25 +43,25 @@ inline bool allocateDeferredGrayscalePlanes(const GfxRenderer& renderer, Deferre
 // The framebuffer stays untouched, so no BW snapshot/restore. renderPlane()
 // draws one plane (clearScreen(0x00) already done, render mode set) and
 // returns false on failure, which drops the gray pass. Returns false, with
-// nothing displayed, on cleanup turns or when the panel/PSRAM cannot use this path:
-// the caller takes its blocking path.
+// nothing displayed, when the panel/PSRAM cannot use this path. Callers that
+// keep the composed planes can opt into cleanup turns on combined drivers.
 template <typename PlaneFn>
 bool displayDeferredGrayscale(GfxRenderer& renderer, int& pagesUntilFullRefresh, DeferredGrayscalePlanes& planes,
-                              PlaneFn&& renderPlane) {
-  if (pagesUntilFullRefresh <= 1) return false;
+                              PlaneFn&& renderPlane, const bool keepCombinedPlanesOnCleanup = false) {
   const bool combined = renderer.combinesGrayscaleBase();
+  if (pagesUntilFullRefresh <= 1 && !(combined && keepCombinedPlanesOnCleanup)) return false;
   if (!combined && !renderer.supportsDeferredGrayscaleBase()) return false;
   if (!allocateDeferredGrayscalePlanes(renderer, planes)) return false;
   auto& lsb = planes.lsb;
   auto& msb = planes.msb;
   if (combined) {
     LOG_DBG("READER", "Combined grayscale: preparing full-page planes");
-    renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+    displayWithRefreshCycle(renderer, pagesUntilFullRefresh, PageRefresh::GrayscaleBase);
   } else {
     LOG_DBG("READER", "Deferred grayscale: preparing planes during base refresh");
     renderer.displayGrayscaleBaseAsync(HalDisplay::FAST_REFRESH);
+    pagesUntilFullRefresh--;
   }
-  pagesUntilFullRefresh--;
   bool ok = true;
   for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
     if (!ok) break;

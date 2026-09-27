@@ -13,9 +13,11 @@ class HalFrontlight {
     return instance;
   }
 
+  static constexpr uint8_t MIN_BRIGHTNESS = 1;  // fork: see lib/hal/HalFrontlight.h
+
   void initializeHardware() {}
   void begin(const uint8_t brightness, const uint8_t warmth, const bool on) {
-    lastBrightness = brightness > 100 ? 100 : brightness;
+    lastBrightness = brightness > 100 ? 100 : brightness < MIN_BRIGHTNESS ? MIN_BRIGHTNESS : brightness;
     lastWarmth = warmth > 100 ? 100 : warmth;
     lit = on;
   }
@@ -33,7 +35,9 @@ class HalFrontlight {
     return false;
 #endif
   }
-  void setBrightness(const uint8_t percent) { lastBrightness = percent > 100 ? 100 : percent; }
+  void setBrightness(const uint8_t percent) {
+    lastBrightness = percent > 100 ? 100 : percent < MIN_BRIGHTNESS ? MIN_BRIGHTNESS : percent;  // fork
+  }
   void setWarmth(const uint8_t percent) { lastWarmth = percent > 100 ? 100 : percent; }
   void setOn(const bool on) { lit = on; }
   uint8_t brightness() const { return lastBrightness; }

@@ -87,7 +87,8 @@ bool runAbsoluteImageGrayscalePass(GfxRenderer& renderer, const Page& page, cons
 bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fontId, const int marginLeft,
                            const int marginTop, const bool foregroundBlack, const bool needsTextGrayscale,
                            const bool needsImageGrayscale, uint8_t* scratch, const size_t scratchSize,
-                           const bool asyncRefreshPending, bool* imageReplayFailed) {
+                           const bool asyncRefreshPending, bool* imageReplayFailed, void (*renderOverlays)(void*),
+                           void* context) {
   if (imageReplayFailed) *imageReplayFailed = false;
   const auto failedImageReplay = [&]() {
     if (asyncRefreshPending) renderer.waitRefreshComplete();
@@ -103,18 +104,21 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
   const int displayWidthBytes = renderer.getDisplayWidthBytes();
   const size_t planeBytes = static_cast<size_t>(displayWidthBytes) * displayHeight;
 
-  const auto renderPlaneToBuffer = [&](const GfxRenderer::RenderMode mode, uint8_t* buffer) {
-    renderer.setRenderMode(mode);
-    // A complete scratch plane needs only one page traversal. The target is
-    // separate from the live BW framebuffer, just like an 80-row strip.
-    renderer.beginStripTarget(buffer, 0, displayHeight);
+  const auto renderStrip = [&](uint8_t* buffer, const int y, const int rows) {
+    renderer.beginStripTarget(buffer, y, rows);
     renderer.clearScreen(0x00);
     if (needsTextGrayscale) {
       page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
     }
     const bool ok = !needsImageGrayscale || page.renderImages(renderer, fontId, marginLeft, marginTop);
+    if (ok && renderOverlays) renderOverlays(context);
     renderer.endStripTarget();
     return ok;
+  };
+  const auto renderPlaneToBuffer = [&](const GfxRenderer::RenderMode mode, uint8_t* buffer) {
+    renderer.setRenderMode(mode);
+    // A complete scratch plane visits the page once, with a separate target from the live BW framebuffer.
+    return renderStrip(buffer, 0, displayHeight);
   };
 
   // Async overlap uses up to two additional whole-plane buffers (~48 KB each).
@@ -190,14 +194,7 @@ bool runTiledGrayscalePass(GfxRenderer& renderer, const Page& page, const int fo
     renderer.setRenderMode(mode);
     for (int y = 0; y < displayHeight; y += scratchRows) {
       const int rows = std::min(scratchRows, displayHeight - y);
-      renderer.beginStripTarget(scratch, y, rows);
-      renderer.clearScreen(0x00);
-      if (needsTextGrayscale) {
-        page.renderText(renderer, fontId, marginLeft, marginTop, foregroundBlack);
-      }
-      const bool ok = !needsImageGrayscale || page.renderImages(renderer, fontId, marginLeft, marginTop);
-      renderer.endStripTarget();
-      if (!ok) return false;
+      if (!renderStrip(scratch, y, rows)) return false;
       renderer.writeGrayscalePlaneStrip(lsbPlane, scratch, y, rows);
     }
     return true;

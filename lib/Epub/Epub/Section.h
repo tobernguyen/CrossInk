@@ -136,6 +136,8 @@ class Section {
   bool buildSomeMore(int maxPages);
   // One slice of the build's deferred font advance prewarm; false when none is left.
   bool prewarmSomeMore();
+  // Let another consumer read the chapter. The parser resumes at its saved offset.
+  void releaseBuildInputFile();
   void releaseBuildFile();
 #if CROSSINK_SCALABLE_FONTS
   uint32_t publisherBodyFontFamily();
@@ -173,6 +175,7 @@ class Section {
   // True if this spine's unzipped HTML is already cached, so a build won't pay the (multi-second on a
   // giant spine) zip inflation. Lets the reader skip the indexing popup on a fast reopen/rebuild.
   bool hasHtmlCache() const;
+  static std::string cachedChapterHtmlPath(const Epub& epub, int spineIndex);
 
   // Look up the page number for an anchor id from the section cache file.
   bool openAnchorMap(FsFile& f, uint16_t& count) const;

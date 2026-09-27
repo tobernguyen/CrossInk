@@ -244,7 +244,11 @@ void Section::releaseBuildFile() {
       LOG_ERR("SCT", "Failed to close incremental section temp file before progress save");
     }
   }
-  if (build_->parser) {
+  releaseBuildInputFile();
+}
+
+void Section::releaseBuildInputFile() {
+  if (build_ && build_->parser) {
     build_->parser->releaseInputFile();
   }
 }
@@ -262,9 +266,7 @@ uint32_t Section::publisherBodyFontFamily() {
     css->clear();
     return 0;
   }
-  const std::string path =
-      build_ ? build_->parsePath
-             : chapterDirectory(*epub, "/content", spineIndex) + "/" + std::to_string(spineIndex) + ".html";
+  const std::string path = build_ ? build_->parsePath : cachedChapterHtmlPath(*epub, spineIndex);
   const auto family = ChapterHtmlSlimParser::publisherBodyFontFamily(path, *css);
   if (ownsCss) css->clear();
   return family;
@@ -540,9 +542,10 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
   const uint8_t wordSpacing = spec.wordSpacing;
   const EpubRenderMode renderMode = spec.renderMode;
   const auto localPath = epub->getSpineItem(spineIndex).href;
-  const auto htmlDir = chapterDirectory(*epub, "/content", spineIndex);
-  const auto htmlPath = htmlDir + "/" + std::to_string(spineIndex) + ".html";
-  const auto tmpHtmlPath = htmlDir + "/.tmp_" + std::to_string(spineIndex) + ".html";
+  const auto htmlPath = cachedChapterHtmlPath(*epub, spineIndex);
+  const auto htmlDir = htmlPath.substr(0, htmlPath.rfind('/'));
+  auto tmpHtmlPath = htmlPath;
+  tmpHtmlPath.insert(htmlDir.size() + 1, ".tmp_");
   const auto tmpSectionPath = filePath + ".tmp";
   activeBuildTmpSectionPath_ = tmpSectionPath;
   struct ClearActiveBuildTmpPath {
@@ -918,9 +921,10 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const SectionBuildOptions
   }
 
   const auto localPath = epub->getSpineItem(spineIndex).href;
-  const auto htmlDir = chapterDirectory(*epub, "/content", spineIndex);
-  const auto htmlPath = htmlDir + "/" + std::to_string(spineIndex) + ".html";
-  const auto tmpHtmlPath = htmlDir + "/.tmp_" + std::to_string(spineIndex) + ".html";
+  const auto htmlPath = cachedChapterHtmlPath(*epub, spineIndex);
+  const auto htmlDir = htmlPath.substr(0, htmlPath.rfind('/'));
+  auto tmpHtmlPath = htmlPath;
+  tmpHtmlPath.insert(htmlDir.size() + 1, ".tmp_");
   const auto tmpSectionPath = binTmpPath();
   builtPageCount_ = 0;
   imageEstimateViewportHeight_ = viewportHeight;
@@ -1157,9 +1161,11 @@ bool Section::buildSomeMore(const int maxPages) {
 }
 
 bool Section::hasHtmlCache() const {
-  const std::string htmlPath =
-      chapterDirectory(*epub, "/content", spineIndex) + "/" + std::to_string(spineIndex) + ".html";
-  return Storage.exists(htmlPath.c_str());
+  return Storage.exists(cachedChapterHtmlPath(*epub, spineIndex).c_str());
+}
+
+std::string Section::cachedChapterHtmlPath(const Epub& epub, const int spineIndex) {
+  return chapterDirectory(epub, "/content", spineIndex) + "/" + std::to_string(spineIndex) + ".html";
 }
 
 std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor) const {

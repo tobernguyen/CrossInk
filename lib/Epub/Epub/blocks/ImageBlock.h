@@ -13,6 +13,7 @@ class ImageBlock final : public Block {
   ~ImageBlock() override = default;
 
   const std::string& getImagePath() const { return imagePath; }
+  const std::string& getSourcePath() const { return sourcePath; }  // fork: in-book image viewer
   int16_t getWidth() const { return width; }
   int16_t getHeight() const { return height; }
 

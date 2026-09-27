@@ -1,3 +1,28 @@
+## [Unreleased]
+
+### Changed
+
+- Translation lookup uses the visible page’s chapter positions to skip unrelated passages, speeding up the first popup on long chapters.
+- Translation popups on text-only pages use the fast refresh path and leave scheduled screen cleanup to page turns.
+- Translation popups on supported readers reuse the page’s anti-aliased text, so opening or closing a popup avoids drawing the whole page again in grayscale.
+- Translation popups reuse a compressed copy of the reading text on supported readers, avoiding another full text redraw before the display refresh.
+- The X4 Pro draws translation popups once over cached text pages when the display driver uses a single gray shade for anti-aliasing.
+
+### Fixed
+
+- The first translation tooltip in a chapter reuses the reader’s cache, saving a ZIP extraction and an SD card write.
+- A sentence that spans two pages can be translated from its continuation, including on the last page of a chapter.
+
+## [v2.0.0-bilingual] - 2026-11-29
+
+### Changed
+
+- Updated the bilingual X4 Pro firmware to CrossInk 2.0.0. Holds on images still open the full-screen viewer, and holds on words in tooltip mode still show translations. Other word holds use CrossInk’s configured lookup, clipping, or action toolbar.
+
+### Fixed
+
+- Switching Bilingual Tooltip on or off rebuilds the book layout using the new cache location.
+
 ## [v2.0.0] - 2026-11-24
 
 ### Added

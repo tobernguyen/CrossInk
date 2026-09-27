@@ -156,6 +156,16 @@ class EpubReaderActivity final : public Activity {
   std::string pendingAnchor;
   std::string pendingFootnotePreviewAnchor;
   bool activeFootnotePreview = false;
+  struct PresentedPage {
+    const Section* section = nullptr;
+    int spine = -1;
+    int page = -1;
+    bool hasImages = true;
+    int fontId = 0;
+    GfxRenderer::Orientation orientation = GfxRenderer::Orientation::Portrait;
+    std::array<int, 4> margins{};
+  } lastPresentedPage;
+  bool tooltipRedrawRequested = false;
   int pagesUntilFullRefresh = 0;
   // A Sync Progress return can leave non-reader UI on the panel. This is a
   // one-shot clean base for its first image page; normal image-page cleanup
@@ -413,6 +423,17 @@ class EpubReaderActivity final : public Activity {
   HeapByteBuffer grayscaleStripScratch;
   size_t grayscaleStripScratchSize = 0;
   bool grayscaleStripScratchInPsram = false;
+  // Keep the plain page in the existing deferred planes. One PSRAM work
+  // plane (48 KB at 800 × 480) lets the popup cover them without losing the
+  // anti-aliased pixels needed when it moves or closes.
+  HeapByteBuffer tooltipGrayscaleScratch;
+  bool tooltipGrayscaleScratchAttempted = false;
+  bool tooltipGrayscaleCached = false;
+  // Bounded compressed page data in PSRAM, reused for the reader session.
+  // Decode into the live framebuffer so the cache needs no second framebuffer.
+  HeapByteBuffer tooltipPageBitmap;
+  size_t tooltipPageBitmapBytes = 0;
+  bool tooltipPageBitmapAttempted = false;
   // Trigger/memoization concept adapted from Sichroteph/YACP commit
   // 3f3c5fc42e794c021edb9832856ef98c2d2065b9 (MIT).
   int preparedNextSpineIndex = -1;
@@ -420,7 +441,8 @@ class EpubReaderActivity final : public Activity {
   uint16_t preparedNextViewportHeight = 0;
 
   bool renderContents(std::unique_ptr<Page> page, int fontId, int orientedMarginTop, int orientedMarginRight,
-                      int orientedMarginBottom, int orientedMarginLeft, bool updatePanel);
+                      int orientedMarginBottom, int orientedMarginLeft, bool updatePanel, bool tooltipOnly = false);
+  bool isCurrentPage(const PresentedPage& presented) const;
   bool ensureGrayscaleStripScratch();
   void releaseGrayscaleStripScratch(bool force = false);
   void drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
@@ -546,6 +568,7 @@ class EpubReaderActivity final : public Activity {
   bool executeLongPowerButtonAction();
   void handleClippingJump(const ClippingJumpResult& clipping);
   bool handleTouchDictionaryLookup();
+  bool openImageViewerAt(int touchX, int touchY);  // fork: hold an image to view it full screen
   void openWordSelect(bool framebufferContainsPage, int initialTouchX = -1, int initialTouchY = -1,
                       bool autoLookupInitialWord = false);
   std::unique_ptr<Page> reloadDictionaryLookupPage(int pageOffset = 0);

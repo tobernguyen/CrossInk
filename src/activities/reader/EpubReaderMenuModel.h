@@ -23,6 +23,7 @@ enum class EpubReaderMenuAction : uint8_t {
   READING_STATS,
   TOGGLE_BOOK_STATS_TRACKING,
   TOGGLE_COMPLETED,
+  BILINGUAL_TOOLTIP,  // bilingual
   READER_OPTIONS,
   CONTROLS_OPTIONS,
   BOOKMARK_TOGGLE,
@@ -133,6 +134,9 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   RenderMode,
   IndexingMethod,
   ToggleCompleted,
+  BilingualTooltip,      // bilingual
+  HoldTime,              // bilingual
+  BilingualTooltipFont,  // bilingual
   Controls,
   ResetReadingPace,
   DeleteCache,
@@ -169,10 +173,11 @@ struct ReaderDrawerAvailability {
   bool buttonDevice = false;
   bool globalStatsEnabled = true;
   bool bookStatsEnabled = true;
+  bool hasTranslations = false;  // bilingual
 };
 
 struct ReaderDrawerTabCatalog {
-  std::array<ReaderDrawerCatalogItem, 13> items{};
+  std::array<ReaderDrawerCatalogItem, 17> items{};  // bilingual: 13 -> 17, the Settings tab is full
   uint8_t count = 0;
 
   constexpr void add(const ReaderDrawerCatalogItem item) { items[count++] = item; }
@@ -245,6 +250,11 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
   if (!available.buttonDevice) settings.add(ReaderDrawerCatalogItem::BookWordHoldAction);
 #endif
   settings.add(ReaderDrawerCatalogItem::BookDictionary);
+  settings.add(ReaderDrawerCatalogItem::HoldTime);  // bilingual: dictionary + tooltip hold
+  if (available.hasTranslations) {                  // bilingual
+    settings.add(ReaderDrawerCatalogItem::BilingualTooltip);
+    settings.add(ReaderDrawerCatalogItem::BilingualTooltipFont);
+  }
   settings.add(ReaderDrawerCatalogItem::RenderMode);
   settings.add(ReaderDrawerCatalogItem::IndexingMethod);
   settings.add(ReaderDrawerCatalogItem::ToggleCompleted);

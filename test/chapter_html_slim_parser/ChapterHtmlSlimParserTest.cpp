@@ -1,5 +1,6 @@
 #include <Epub/Page.h>
 #include <Epub/converters/ImageDimsProbe.h>
+#include <Epub/parsers/ElementSkipHook.h>
 #include <GfxRenderer.h>
 #include <UniqueCodepointSet.h>
 #include <gtest/gtest.h>
@@ -189,6 +190,23 @@ class ChapterHtmlSlimParserTest : public ::testing::TestWithParam<const char*> {
     return style;
   }
 };
+
+TEST_F(ChapterHtmlSlimParserTest, TranslationHookSkipsTextAndAnchorUntilDisabled) {
+  const XML_Char* translated[] = {"lang", "vi", "id", "translation", nullptr};
+  epub_hooks::skipElement = [](const char* const* atts) { return atts && std::string_view(atts[1]) == "vi"; };
+  ChapterHtmlSlimParser::startElement(&parser, "p", translated);
+  ChapterHtmlSlimParser::characterData(&parser, "Translation", 11);
+  EXPECT_TRUE(parser.pendingAnchorId.empty());
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+  EXPECT_TRUE(parser.currentTextBlock->isEmpty());
+  epub_hooks::skipElement = nullptr;
+
+  ChapterHtmlSlimParser::startElement(&parser, "p", translated);
+  ChapterHtmlSlimParser::characterData(&parser, "Translation", 11);
+  parser.flushPartWordBuffer();
+  EXPECT_EQ(parser.currentTextBlock->words, (std::deque<std::string>{"Translation"}));
+  ChapterHtmlSlimParser::endElement(&parser, "p");
+}
 
 TEST_F(ChapterHtmlSlimParserTest, HeadingGroupSpacesBothTitleLinesTogether) {
   parser.paragraphAlignment = static_cast<uint8_t>(CssTextAlign::Left);

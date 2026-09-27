@@ -26,6 +26,8 @@
 #include <string_view>
 
 #include "../../../ScalableFont/ScalableFontSizing.h"
+#include "ElementSkipHook.h"  // bilingual
+#include "SourceTextOffset.h"
 #include "Epub.h"
 #include "Epub/Page.h"
 #include "Epub/converters/ImageDecoderFactory.h"
@@ -2304,9 +2306,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   // Source coordinates count decoded body text even when CSS hides it. This
   // keeps later words at the same position across reading modes and layouts.
   if (strcmp(name, "body") == 0) self->sourceTextOffset = 0;
-  if (self->sourceExcludedUntilDepth == INT_MAX &&
-      (strcmp(name, "head") == 0 || strcmp(name, "style") == 0 || strcmp(name, "script") == 0 ||
-       strcmp(name, "title") == 0 || strcmp(name, "rp") == 0)) {
+  if (self->sourceExcludedUntilDepth == INT_MAX && epub_source_text::excludesElement(name)) {
     self->sourceExcludedUntilDepth = self->depth;
   }
 
@@ -2427,6 +2427,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 
   // Skip elements with display:none before all fast paths (tables, links, etc.).
   if (cssStyle.hasDisplay() && cssStyle.display == CssDisplay::None) {
+    self->skipCurrentElement();
+    return;
+  }
+
+  // bilingual: hide translated elements before recording anchors or publisher page markers.
+  if (epub_hooks::skipElement && epub_hooks::skipElement(atts)) {
     self->skipCurrentElement();
     return;
   }
@@ -3773,12 +3779,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
   const uint32_t callbackSourceOffset = self->sourceTextOffset;
   const bool countSourceOffsets = !self->syntheticCharacterData && self->sourceExcludedUntilDepth >= self->depth;
   if (countSourceOffsets) {
-    const auto* ptr = reinterpret_cast<const unsigned char*>(s);
-    const auto* const end = ptr + len;
-    while (ptr < end) {
-      utf8NextCodepoint(&ptr);
-      ++self->sourceTextOffset;
-    }
+    self->sourceTextOffset += epub_source_text::countCharacters(s, len);
   }
   if (self->isScanningForPreviewAnchor() || self->previewStopRequested) {
     return;

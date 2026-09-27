@@ -65,6 +65,7 @@
 #include "NearbyBookPositionSyncActivity.h"
 #include "PageWordGeometry.h"
 #include "ProgressMapper.h"
+#include "BookImageViewerActivity.h"  // fork
 #include "QrDisplayActivity.h"
 #include "QuickActions.h"
 #include "ReaderFontLoading.h"
@@ -92,6 +93,8 @@
 #if CROSSINK_APP_CAP_TOUCH
 #include "components/TouchHeaderBackButton.h"
 #endif
+#include "bilingual/Bilingual.h"  // bilingual
+#include "bilingual/PageBitmap.h"
 #include "fontIds.h"
 #include "sync/BookSyncFile.h"
 #include "util/BookCacheUtils.h"
@@ -2553,6 +2556,7 @@ void EpubReaderActivity::onEnter() {
   ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
   showOpeningFeedback();
   epub->setupCacheDir();
+  bilingual::onBookOpened(*epub, mappedInput.hasTouchHardware());  // bilingual: before any section is laid out
   {
     GfxRenderer::FrameBufferLoan loan(renderer);
     epub->ensureOptimizerImageIndex();
@@ -2714,6 +2718,7 @@ void EpubReaderActivity::onEnter() {
 }
 
 void EpubReaderActivity::onExit() {
+  bilingual::onBookClosed();  // bilingual
   sdFontSystem.setContentSizeScales({512, 192});
   sdFontSystem.setSettingsPersistenceCallback(nullptr, nullptr);
   // Drop the scalable-family catalog retained during reading. The active font
@@ -2725,6 +2730,8 @@ void EpubReaderActivity::onExit() {
   // The image callbacks hold the Epub as a raw context pointer.
   ImageBlock::setExtractor(nullptr, nullptr, nullptr);
   releaseGrayscaleStripScratch(true);
+  tooltipGrayscaleScratch.reset();
+  tooltipPageBitmap.reset();
   ImageBlock::releaseSessionPixelCache();
 
   // SD-font caches live in the renderer singleton and can fragment the Home heap.
@@ -3398,6 +3405,17 @@ void EpubReaderActivity::loop() {
 
   const auto touch = ReaderUtils::detectTouchPageTurn(renderer, mappedInput,
                                                       epub && ReaderUtils::isRtlBookLanguage(epub->getLanguage()));
+  // bilingual: while a translation tooltip shows, a tap on a long one pages it; any other tap or Back
+  // only closes it (swipes still turn).
+  if (touch.tapped || mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    RenderLock lock(*this);
+    if (bilingual::tooltipActive()) {
+      if (!touch.tapped || !bilingual::scrollTooltipAt(touch.x, touch.y)) bilingual::dismissTooltip();
+      tooltipRedrawRequested = isCurrentPage(lastPresentedPage);
+      requestUpdate();
+      return;
+    }
+  }
   const int bottomTapHeight =
       SETTINGS.readerStatusBar(ReaderStatusBarPosition::Bottom).hidden ? 0
       : automaticPageTurnActive
@@ -4141,12 +4159,67 @@ bool EpubReaderActivity::handleTouchDictionaryLookup() {
     touchDictionaryLookupHandled = false;
     return false;
   }
-  if (touchDictionaryLookupHandled || heldMs < TOUCH_DICTIONARY_LOOKUP_HOLD_MS) {
+  // bilingual: one Hold Time setting for the dictionary lookup and the tooltip (stock: 1 s).
+  if (touchDictionaryLookupHandled || heldMs < bilingual::holdMs()) {
     return false;
   }
 
   touchDictionaryLookupHandled = true;
+  if (openImageViewerAt(touchX, touchY)) return true;  // fork
+  // bilingual: in a translated book in tooltip mode the hold shows the sentence's translation.
+  if (bilingual::tooltipEnabled()) {
+    RenderLock lock(*this);
+    if (section) {
+      bilingual::selectAt(currentSpineIndex, section->currentPage, touchX, touchY);
+      mappedInput.suppressCurrentTouchContact();  // the finger lift must not also count as a tap
+      tooltipRedrawRequested = isCurrentPage(lastPresentedPage);
+      requestUpdate();
+      return true;
+    }
+  }
   openWordSelect(/*framebufferContainsPage=*/true, touchX, touchY, /*autoLookupInitialWord=*/true);
+  return true;
+}
+
+// fork: a hold on an image opens it full screen instead of a lookup or a translation.
+bool EpubReaderActivity::openImageViewerAt(const int touchX, const int touchY) {
+  std::string imagePath, sourcePath;
+  int width = 0, height = 0;
+  {
+    RenderLock lock(*this);
+    if (!section) return false;
+    if (!lastPresentedPage.hasImages && isCurrentPage(lastPresentedPage)) return false;
+    const auto page = section->loadPageFromSectionFile();
+    if (!page) return false;
+    const auto layout = computeReaderViewportLayout(renderer, automaticPageTurnActive);
+    for (const auto& element : page->elements) {
+      if (element->getTag() != TAG_PageImage) continue;
+      const auto& image = static_cast<const PageImage&>(*element).getImageBlock();
+      const int x = layout.marginLeft + element->xPos, y = layout.marginTop + element->yPos;
+      if (touchX < x || touchY < y || touchX >= x + image.getWidth() || touchY >= y + image.getHeight()) continue;
+      imagePath = image.getImagePath();
+      sourcePath = image.getSourcePath();
+      width = image.getWidth();
+      height = image.getHeight();
+      break;
+    }
+  }
+  if (imagePath.empty() || width <= 0 || height <= 0) return false;
+  auto viewer = makeUniqueNoThrow<BookImageViewerActivity>(renderer, mappedInput, std::move(imagePath),
+                                                          std::move(sourcePath), width, height);
+  if (!viewer) {
+    LOG_ERR("IMG", "OOM allocating BookImageViewerActivity");
+    return false;
+  }
+  mappedInput.suppressCurrentTouchContact();  // the finger lift must not also close the viewer
+  {
+    RenderLock lock(*this);
+    bilingual::dismissTooltip();
+  }
+  startActivityForResult(std::move(viewer), [this](const ActivityResult&) {
+    pagesUntilFullRefresh = 1;  // clear the image's gray charge when the page comes back
+    requestUpdate();
+  });
   return true;
 }
 
@@ -4660,6 +4733,14 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
       const bool markCompleted = !stats.isCompleted;
       setBookCompleted(markCompleted);
       showCompletedFeedback(markCompleted);
+      requestUpdate();
+      break;
+    }
+    case EpubReaderMenuAction::BILINGUAL_TOOLTIP: {  // bilingual
+      RenderLock lock(*this);
+      prepareCurrentSectionForRelayout();  // keep the reading position across the relayout
+      section.reset();                     // close its layout file before the layout cache is cleared
+      bilingual::setTooltipEnabled(!bilingual::tooltipEnabled());
       requestUpdate();
       break;
     }
@@ -6630,6 +6711,8 @@ void EpubReaderActivity::pageTurn(bool isForwardTurn, const char* source) {
 
 // TODO: Failure handling
 void EpubReaderActivity::render(RenderLock&& lock) {
+  const bool tooltipRedraw = std::exchange(tooltipRedrawRequested, false);
+  const auto previousPage = std::exchange(lastPresentedPage, {});
 #if CROSSINK_SCALABLE_FONTS
   idleTtfReady.store(false, std::memory_order_relaxed);
   idleTtfJob.reset();
@@ -7425,7 +7508,8 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       return;
     }
     pageLoadRetryCount = 0;
-    if (showOpeningFeedback()) renderer.clearScreen(ReaderUtils::readerBackgroundColor());
+    const bool showedOpeningFeedback = showOpeningFeedback();
+    if (showedOpeningFeedback) renderer.clearScreen(ReaderUtils::readerBackgroundColor());
 
     // Preview pages are transient note windows, not full chapter pages with reusable footnote metadata.
     if (activeFootnotePreview) {
@@ -7435,8 +7519,20 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     }
 
     const int renderFontId = activeSectionFontId != 0 ? activeSectionFontId : SETTINGS.getReaderFontId();
+    const bool hasImages = p->hasImages();
+    const PresentedPage presented{section.get(),
+                                  currentSpineIndex,
+                                  section->currentPage,
+                                  hasImages,
+                                  renderFontId,
+                                  renderer.getOrientation(),
+                                  {layout.marginTop, layout.marginRight, layout.marginBottom, layout.marginLeft}};
+    const bool tooltipOnly =
+        tooltipRedraw && isCurrentPage(previousPage) && !previousPage.hasImages && !hasImages &&
+        previousPage.fontId == presented.fontId && previousPage.orientation == presented.orientation &&
+        previousPage.margins == presented.margins && !showedOpeningFeedback && !pendingManualPageTurns.hasPending();
     if (!renderContents(std::move(p), renderFontId, layout.marginTop, layout.marginRight, layout.marginBottom,
-                        layout.marginLeft, /*updatePanel=*/true)) {
+                        layout.marginLeft, /*updatePanel=*/true, tooltipOnly)) {
       currentPageFootnotes.clear();
 #if CROSSINK_APP_CAP_TOUCH
       currentPageFootnoteTouchTargets.fill({});
@@ -7449,6 +7545,7 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       showPendingSyncSaveError();
       return;
     }
+    lastPresentedPage = presented;
     pageBufferStale.store(false, std::memory_order_relaxed);
     lastRenderCompleteMs = millis();
 #if CROSSINK_SCALABLE_FONTS
@@ -7937,9 +8034,20 @@ void EpubReaderActivity::prepareCurrentSectionForRelayout(const bool preserveSta
   if (preserveStatusBarAnchor && statusBarRelayoutOffset) cachedVisibleTextOffset = statusBarRelayoutOffset;
 }
 
+bool EpubReaderActivity::isCurrentPage(const PresentedPage& presented) const {
+  return section && presented.section == section.get() && presented.spine == currentSpineIndex &&
+         presented.page == section->currentPage;
+}
+
 bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fontId, const int orientedMarginTop,
                                         const int orientedMarginRight, const int orientedMarginBottom,
-                                        const int orientedMarginLeft, const bool updatePanel) {
+                                        const int orientedMarginLeft, const bool updatePanel, const bool tooltipOnly) {
+  const bool cachedGrayscale = updatePanel && std::exchange(tooltipGrayscaleCached, false);
+  const size_t cachedBitmapBytes = updatePanel ? std::exchange(tooltipPageBitmapBytes, 0) : 0;
+  if (bilingual::tooltipActive() && section) {
+    // SdFat permits one reader per file. The tooltip can now share the incremental parser's XHTML.
+    section->releaseBuildInputFile();
+  }
   const GfxRenderer::TextDarknessScope darkness(renderer, SETTINGS.textDarkness);
 #if defined(ENABLE_SERIAL_LOG) && LOG_LEVEL >= 2
   // Log after presentation so serial output does not delay the first pixels.
@@ -7987,6 +8095,11 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       // The status-bar title can route to the same SD fallback as the page. Scan
       // it into this batch before rendering so it does not evict page glyphs.
       renderStatusBar();
+      // bilingual: the tooltip may use the book's (SD) font; scan its text into the same batch.
+      bilingual::drawTooltip(renderer, *page, currentSpineIndex, section ? section->currentPage : -1, fontId,
+                             orientedMarginLeft, orientedMarginTop,
+                             renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight,
+                             renderer.getScreenHeight() - orientedMarginBottom - orientedMarginTop, true);
       if (!pageRenderScope->endScanAndPrewarm()) {
         pageRenderScope.reset();
         return false;
@@ -8047,6 +8160,10 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
   if (deferImageLoading) {
     needsImageGrayscale = false;
   }
+  const bool canCacheGrayscale = needsTextGrayscale && !pageHasImages && !activeFootnotePreview &&
+                                 bilingual::tooltipEnabled() && renderer.combinesGrayscaleBase() &&
+                                 renderer.supportsStripGrayscale();
+  const bool canCachePageBitmap = updatePanel && canCacheGrayscale && renderer.hasFrameBuffer();
   const bool pageHasImagesNeedingDecode =
       !deferImageLoading && pageHasImages && page->hasImagesNeedingDecode(needsImageGrayscale);
 
@@ -8057,9 +8174,16 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     openingFeedback.finish();
   }
 
+  auto drawBilingualTooltip = [&]() {
+    bilingual::drawTooltip(
+        renderer, *page, currentSpineIndex, section ? section->currentPage : -1, fontId,
+        orientedMarginLeft, orientedMarginTop, renderer.getScreenWidth() - orientedMarginLeft - orientedMarginRight,
+        contentBottom - orientedMarginTop, foregroundBlack);
+  };
   const auto finalizeBufferComposition = [&]() {
     drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
     drawPublisherPageMarkers(renderer, *page, orientedMarginTop, contentBottom, foregroundBlack);
+    drawBilingualTooltip();
 #if CROSSINK_APP_CAP_TOUCH
     if (activeFootnotePreview) {
       TouchHeaderBackButton::draw(renderer, TouchHeaderBackButton::headerRect(renderer, mappedInput), tr(STR_FOOTNOTES),
@@ -8085,7 +8209,37 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     ruling.drawPage(renderer, *page, fontId, orientedMarginTop);
   };
   const auto composePageBuffer = [&]() {
-    drawTextAndRules();
+    bool restored = false;
+    if (canCachePageBitmap && tooltipOnly && pagesUntilFullRefresh > 0 && cachedBitmapBytes > 0) {
+      restored = bilingual::decodePageBitmap({tooltipPageBitmap.get(), cachedBitmapBytes},
+                                             {renderer.getFrameBuffer(), renderer.getBufferSize()});
+      if (restored) {
+        tooltipPageBitmapBytes = cachedBitmapBytes;
+      } else {
+        LOG_ERR("ERS", "Unable to restore cached tooltip page bitmap");
+        renderer.clearScreen(ReaderUtils::readerBackgroundColor());
+      }
+    }
+    if (!restored) {
+      drawTextAndRules();
+      if (canCachePageBitmap) {
+        constexpr size_t bitmapCapacity = 32 * 1024;
+        if (!tooltipPageBitmapAttempted) {
+          tooltipPageBitmapAttempted = true;
+          const auto psram = byteHeapSnapshot(MemoryPool::Psram);
+          // Leave room for both deferred grayscale planes and the popup's work plane.
+          const size_t reserve = 128 * 1024 + 3 * renderer.getBufferSize();
+          if (psram.free >= bitmapCapacity + reserve && psram.largest >= bitmapCapacity) {
+            tooltipPageBitmap = makePsramByteBufferNoThrow(bitmapCapacity);
+            if (!tooltipPageBitmap) LOG_ERR("ERS", "Unable to allocate tooltip page bitmap cache");
+          }
+        }
+        if (tooltipPageBitmap) {
+          tooltipPageBitmapBytes = bilingual::encodePageBitmap({renderer.getFrameBuffer(), renderer.getBufferSize()},
+                                                               {tooltipPageBitmap.get(), bitmapCapacity});
+        }
+      }
+    }
     if (deferImageLoading) {
       page->renderImagesWithPlaceholders(renderer, fontId, orientedMarginLeft, orientedMarginTop, foregroundBlack,
                                          /*renderCachedImages=*/false, SETTINGS.imageGrayscale);
@@ -8239,15 +8393,83 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     LOG_ERR("ERS", "Absolute image grayscale unavailable; using overlay");
   }
   const bool needsAnyGrayscale = needsTextGrayscale || needsImageGrayscale;
+  // Keep scheduled cleaning on page turns. A manual refresh has a negative
+  // countdown and still takes precedence over a popup-only redraw.
+  int fastRefreshCountdown = 2;
+  int& refreshCountdown = tooltipOnly && pagesUntilFullRefresh > 0 ? fastRefreshCountdown : pagesUntilFullRefresh;
+  const bool hasTooltip = bilingual::tooltipActive();
+  if (cachedGrayscale && canCacheGrayscale && tooltipOnly && pagesUntilFullRefresh > 0) {
+    if (hasTooltip && !tooltipGrayscaleScratchAttempted) {
+      tooltipGrayscaleScratchAttempted = true;
+      const auto psram = byteHeapSnapshot(MemoryPool::Psram);
+      constexpr size_t psramReserve = 128 * 1024;
+      if (psram.free >= deferredGrayscalePlanes.bytes + psramReserve &&
+          psram.largest >= deferredGrayscalePlanes.bytes) {
+        tooltipGrayscaleScratch = makePsramByteBufferNoThrow(deferredGrayscalePlanes.bytes);
+        if (!tooltipGrayscaleScratch) LOG_ERR("ERS", "Unable to allocate tooltip grayscale scratch plane");
+      }
+    }
+    if (!hasTooltip || tooltipGrayscaleScratch) {
+      renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
+      if (!hasTooltip) {
+        renderer.copyGrayscalePlanes(deferredGrayscalePlanes.lsb.get(), deferredGrayscalePlanes.msb.get());
+      } else {
+        const int rows = renderer.getDisplayHeight();
+        auto* scratch = tooltipGrayscaleScratch.get();
+        const auto drawPlane = [&](const GfxRenderer::RenderMode mode) {
+          renderer.setRenderMode(mode);
+          renderer.beginStripTarget(scratch, 0, rows);
+          drawBilingualTooltip();
+          renderer.endStripTarget();
+        };
+#ifndef SIMULATOR
+        const auto controller = BoardConfig::ACTIVE.displayController;
+        const bool singleGrayText = BoardConfig::isX4Pro() && (controller == BoardConfig::DisplayController::UC8179 ||
+                                                               controller == BoardConfig::DisplayController::UC8279);
+#else
+        constexpr bool singleGrayText = false;
+#endif
+        const auto* lsb = deferredGrayscalePlanes.lsb.get();
+        const auto* msb = deferredGrayscalePlanes.msb.get();
+        const size_t bytes = deferredGrayscalePlanes.bytes;
+        if (singleGrayText) {
+          // These drivers OR the overlay planes in X4ProTextAa::compose(). The
+          // MSB glyph mask contains the LSB glyph mask, and the box and underline
+          // make the same writes to either plane. Draw once on their union.
+          for (size_t i = 0; i < bytes; ++i) scratch[i] = lsb[i] | msb[i];
+          drawPlane(GfxRenderer::GRAYSCALE_MSB);
+          renderer.copyGrayscalePlanes(scratch, scratch);
+        } else {
+          memcpy(scratch, lsb, bytes);
+          drawPlane(GfxRenderer::GRAYSCALE_LSB);
+          renderer.writeGrayscalePlaneStrip(true, scratch, 0, rows);
+          memcpy(scratch, msb, bytes);
+          drawPlane(GfxRenderer::GRAYSCALE_MSB);
+          renderer.writeGrayscalePlaneStrip(false, scratch, 0, rows);
+        }
+        renderer.setRenderMode(GfxRenderer::BW);
+      }
+      renderer.displayGrayBuffer();
+      renderer.cleanupGrayscaleWithFrameBuffer();
+      tooltipGrayscaleCached = true;
+      return true;
+    }
+  }
+  const bool cachePlainGrayscale = canCacheGrayscale && !hasTooltip;
   if (needsAnyGrayscale && !pageHasImages &&
-      ReaderUtils::displayDeferredGrayscale(renderer, pagesUntilFullRefresh, deferredGrayscalePlanes, [&]() {
-        composeGrayscaleBuffer();
-        return true;
-      }))
+      ReaderUtils::displayDeferredGrayscale(
+          renderer, refreshCountdown, deferredGrayscalePlanes,
+          [&]() {
+            composeGrayscaleBuffer();
+            return true;
+          },
+          cachePlainGrayscale)) {
+    tooltipGrayscaleCached = cachePlainGrayscale;
     return true;
+  }
   const bool tiledGrayscale = needsAnyGrayscale && renderer.supportsStripGrayscale();
   const bool overlapRefresh =
-      tiledGrayscale && !pageHasImages && pagesUntilFullRefresh > 1 && renderer.supportsAsyncGrayscaleBase();
+      tiledGrayscale && !pageHasImages && refreshCountdown > 1 && renderer.supportsAsyncGrayscaleBase();
   if (pageHasImages && !deferImageLoading) {
     // Keep the legacy blank/base sequence unless the controller can transition
     // directly to the complete image base.
@@ -8295,34 +8517,38 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
     if (renderer.combinesGrayscaleBase()) {
       // Begin the combined pass even on cleanup turns: the driver cleans first,
       // then stages the same text waveform as ordinary turns.
-      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, ReaderUtils::PageRefresh::GrayscaleBase);
-    } else if (pagesUntilFullRefresh <= 1) {
+      ReaderUtils::displayWithRefreshCycle(renderer, refreshCountdown, ReaderUtils::PageRefresh::GrayscaleBase);
+    } else if (refreshCountdown <= 1) {
       // Cleanup turns still need the stronger HALF pass, but X3 grayscale
       // overlays settle better if the OEM precondition step runs before the
       // gray planes are written.
-      renderer.displayBuffer(pagesUntilFullRefresh < 0 ? manualScreenRefreshMode() : HalDisplay::HALF_REFRESH);
+      renderer.displayBuffer(refreshCountdown < 0 ? manualScreenRefreshMode() : HalDisplay::HALF_REFRESH);
       renderer.preconditionGrayscale();
-      pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+      refreshCountdown = SETTINGS.getRefreshFrequency();
     } else if (overlapRefresh) {
-      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, ReaderUtils::PageRefresh::Async);
+      ReaderUtils::displayWithRefreshCycle(renderer, refreshCountdown, ReaderUtils::PageRefresh::Async);
     } else {
       // Use the grayscale-aware base waveform so the first visible pass is
       // closer to the final anti-aliased result instead of flashing darker
       // text first and softening after the grayscale overlay.
       renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
-      pagesUntilFullRefresh--;
+      refreshCountdown--;
     }
   } else {
-    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    ReaderUtils::displayWithRefreshCycle(renderer, refreshCountdown);
   }
   if (needsAnyGrayscale) {
     ensureGrayscaleStripScratch();
   }
   bool imageReplayFailed = false;
+  void (*renderTooltipOverlay)(void*) = nullptr;
+  if (bilingual::tooltipActive()) {
+    renderTooltipOverlay = [](void* context) { (*static_cast<const decltype(drawBilingualTooltip)*>(context))(); };
+  }
   if (EpubGrayscale::runTiledGrayscalePass(renderer, *page, fontId, orientedMarginLeft, orientedMarginTop,
                                            foregroundBlack, needsTextGrayscale, needsImageGrayscale,
                                            grayscaleStripScratch.get(), grayscaleStripScratchSize, overlapRefresh,
-                                           &imageReplayFailed)) {
+                                           &imageReplayFailed, renderTooltipOverlay, &drawBilingualTooltip)) {
     return true;
   }
   if (imageReplayFailed) return displayMonochromePage();

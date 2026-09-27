@@ -12,6 +12,14 @@ TEST(HalFrontlight, ProbesBeforeCheckingI2cPresenceAndRestoresSavedLevels) {
   EXPECT_EQ(frontlight_test::brightness, 0);
   Frontlight.setOn(true);
   EXPECT_EQ(frontlight_test::brightness, 73);
+
+  Frontlight.begin(0, 42, true);
+  EXPECT_EQ(frontlight_test::brightness, 1);
+  Frontlight.setBrightness(20);
+  Frontlight.setBrightness(0);
+  EXPECT_EQ(frontlight_test::brightness, 1);
+  Frontlight.setOn(false);
+  EXPECT_EQ(frontlight_test::brightness, 0);
 }
 
 TEST(HalFrontlight, AbsentControllerDoesNotApplyBrightness) {
