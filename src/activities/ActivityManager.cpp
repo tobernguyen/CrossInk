@@ -177,7 +177,8 @@ bool applyConfiguredSwipeAction(Activity& activity, ActivityManager& activityMan
       const bool previousOn = Frontlight.isOn();
       const int delta = action == CrossPointSettings::TWO_FINGER_SWIPE_INCREASE_BRIGHTNESS ? lightAmount : -lightAmount;
       const uint8_t brightness =
-          static_cast<uint8_t>(std::clamp(static_cast<int>(Frontlight.brightness()) + delta, 0, 100));
+          static_cast<uint8_t>(std::clamp(static_cast<int>(Frontlight.brightness()) + delta,
+                                          static_cast<int>(HalFrontlight::MIN_BRIGHTNESS), 100));  // fork: was 0
       Frontlight.setBrightness(brightness);
       Frontlight.setOn(true);
       SETTINGS.frontlightBrightness = brightness;

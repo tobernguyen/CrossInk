@@ -32,6 +32,7 @@
 #if CROSSINK_SCALABLE_FONTS
 #include "activities/settings/TtfRenderOptionsActivity.h"
 #endif
+#include "bilingual/Bilingual.h"  // bilingual
 #include "components/DrawerHandle.h"
 #include "components/SliderValue.h"
 #include "components/TouchHeaderBackButton.h"
@@ -448,7 +449,8 @@ void EpubReaderDrawerActivity::onEnter() {
 
   const ReaderDrawerCatalog catalog = makeReaderDrawerCatalog(
       {hasFootnotes, hasDictionary, hasBookmarks, hasClippings, showReadingPaceReset, stablePageCount > 0,
-       !mappedInput.hasTouchHardware(), globalStatsEnabled, bookStatsEnabled});
+       !mappedInput.hasTouchHardware(), globalStatsEnabled, bookStatsEnabled,
+       bilingual::bookHasTranslations()});  // bilingual
   for (size_t tab = 0; tab < rootRows.size(); ++tab) {
     rootRows[tab].reserve(catalog[tab].count);
     rootRows[tab].assign(catalog[tab].items.begin(), catalog[tab].items.begin() + catalog[tab].count);
@@ -1778,6 +1780,17 @@ void EpubReaderDrawerActivity::activateRow(const RowId row) {
     case RowId::TrackBookStats:
       closeAndReturn(false, EpubReaderMenuAction::TOGGLE_BOOK_STATS_TRACKING, true);
       return;
+    case RowId::BilingualTooltip:  // bilingual: applied by the reader, which re-lays out the book
+      closeAndReturn(false, EpubReaderMenuAction::BILINGUAL_TOOLTIP);
+      return;
+    case RowId::HoldTime:  // bilingual: global preference, applied at once
+      bilingual::cycleHold();
+      requestUpdate();
+      return;
+    case RowId::BilingualTooltipFont:  // bilingual
+      bilingual::cycleTooltipFont();
+      requestUpdate();
+      return;
     case RowId::DeleteBookmarks:
       closeAndReturn(false, EpubReaderMenuAction::DELETE_BOOKMARKS);
       return;
@@ -3031,6 +3044,12 @@ const char* EpubReaderDrawerActivity::rowLabel(const RowId row) const {
       return isBookCompleted ? tr(STR_MARK_UNFINISHED) : tr(STR_MARK_FINISHED);
     case RowId::TrackBookStats:
       return tr(STR_TRACK_READING_STATS);
+    case RowId::BilingualTooltip:  // bilingual
+      return tr(STR_BILINGUAL_TOOLTIP);
+    case RowId::HoldTime:  // bilingual
+      return tr(STR_HOLD_TIME);
+    case RowId::BilingualTooltipFont:  // bilingual
+      return tr(STR_TOOLTIP_FONT);
     case RowId::Controls:
       return tr(STR_CAT_CONTROLS);
     case RowId::ResetReadingPace:
@@ -3129,6 +3148,10 @@ const char* EpubReaderDrawerActivity::rowValue(const RowId row, char* buffer, co
     }
     case RowId::IndexingMethod:
       return draft.indexingMethod == 0 ? tr(STR_INDEXING_INCREMENTAL) : tr(STR_INDEXING_FULL_SECTION);
+    case RowId::HoldTime:  // bilingual
+      return bilingual::holdLabel();
+    case RowId::BilingualTooltipFont:  // bilingual
+      return bilingual::tooltipFontLabel();
     case RowId::BookDictionary:
       if (bookDictionaryPath.empty()) return tr(STR_DICT_USE_GLOBAL);
       for (size_t i = 1; i < dictionaryPaths.size(); ++i) {
@@ -3159,6 +3182,7 @@ bool EpubReaderDrawerActivity::rowIsToggle(const RowId row) const {
     case RowId::PublisherPages:
     case RowId::ExtraSpacing:
     case RowId::ForceIndents:
+    case RowId::BilingualTooltip:  // bilingual
     case RowId::EmbeddedStyle:
 #if CROSSINK_SCALABLE_FONTS
     case RowId::TtfStemDarkening:
@@ -3218,6 +3242,8 @@ bool EpubReaderDrawerActivity::rowToggleValue(const RowId row) const {
 #endif
     case RowId::EmbeddedStyle:
       return draft.embeddedStyle;
+    case RowId::BilingualTooltip:  // bilingual
+      return bilingual::tooltipEnabled();
     default:
       return false;
   }

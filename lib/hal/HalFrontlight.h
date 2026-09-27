@@ -16,7 +16,11 @@ class HalFrontlight {
   bool present() const { return manager.present(); }
   bool hasColorTemperature() const { return manager.hasColorTemperature(); }
 
-  // Brightness as 0-100 (total light on a warm/cool pair). Setting a value
+  // fork: the dimmest level is 1%, never 0, so the light can't be slid fully dark while it is on
+  // (in the dark there would be nothing left to see the slider by). Off stays a separate toggle.
+  static constexpr uint8_t MIN_BRIGHTNESS = 1;
+
+  // Brightness as MIN_BRIGHTNESS-100 (total light on a warm/cool pair). Setting a value
   // while off leaves the light off; it is applied on the next on().
   void setBrightness(uint8_t percent);
   // Warm/cool mix, 0 = cool .. 100 = warm. No-op on single-channel boards.

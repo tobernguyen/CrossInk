@@ -128,6 +128,7 @@ void FrontlightPanelActivity::onBrightnessEvent(const fui::ActionEvent& event, v
   auto* self = static_cast<FrontlightPanelActivity*>(user);
   if (event.dragPermille < 0) return;
   self->brightness = percentFromPermille(event.dragPermille);
+  if (self->brightness < HalFrontlight::MIN_BRIGHTNESS) self->brightness = HalFrontlight::MIN_BRIGHTNESS;  // fork
   Frontlight.setBrightness(self->brightness);
   // Adjusting brightness while off is an obvious "I want light" intent.
   if (!self->lightOn) {
@@ -165,7 +166,7 @@ void FrontlightPanelActivity::onDismissEvent(const fui::ActionEvent&, void* user
 
 void FrontlightPanelActivity::adjustBrightness(const int delta) {
   int next = static_cast<int>(brightness) + delta;
-  if (next < 0) next = 0;
+  if (next < HalFrontlight::MIN_BRIGHTNESS) next = HalFrontlight::MIN_BRIGHTNESS;  // fork: was 0
   if (next > 100) next = 100;
   if (next == brightness) return;
   brightness = static_cast<uint8_t>(next);

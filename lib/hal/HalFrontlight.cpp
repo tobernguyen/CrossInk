@@ -9,7 +9,7 @@ void HalFrontlight::begin(const uint8_t brightness, const uint8_t warmth, const 
     return;
   }
   manager.begin();
-  lastBrightness = brightness > 100 ? 100 : brightness;
+  lastBrightness = brightness > 100 ? 100 : brightness < MIN_BRIGHTNESS ? MIN_BRIGHTNESS : brightness;  // fork
   manager.setColorTemperature(warmth > 100 ? 100 : warmth);
   lit = on;
   manager.setBrightness(lit ? lastBrightness : 0);
@@ -17,7 +17,7 @@ void HalFrontlight::begin(const uint8_t brightness, const uint8_t warmth, const 
 }
 
 void HalFrontlight::setBrightness(const uint8_t percent) {
-  lastBrightness = percent > 100 ? 100 : percent;
+  lastBrightness = percent > 100 ? 100 : percent < MIN_BRIGHTNESS ? MIN_BRIGHTNESS : percent;  // fork
   if (lit) {
     manager.setBrightness(lastBrightness);
   }
